@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Erinnerungen</title>
+<meta name="theme-color" content="#2b6cb0">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <h1>🔔 Erinnerungen</h1>
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="chat">Chat</button>
+      <button class="tab-btn" data-tab="calendar">Kalender</button>
+    </nav>
+    <button id="notif-status" class="notif-status" title="Benachrichtigungsstatus">●</button>
+  </header>
+
+  <!-- CHAT TAB -->
+  <section id="tab-chat" class="tab-panel active">
+    <div id="chat-log" class="chat-log" aria-live="polite"></div>
+
+    <form id="chat-form" class="chat-input-row">
+      <button type="button" id="mic-btn" class="mic-btn" title="Spracheingabe">🎤</button>
+      <input type="text" id="chat-input" placeholder="z.B. Erinnere mich, dass ich nächsten Dienstag um 10:00 einen Termin beim Zahnarzt habe"
+             autocomplete="off">
+      <button type="submit" class="send-btn">Senden</button>
+    </form>
+    <p class="hint">Kein KI-Chatbot: die App erkennt feste Textbausteine (Wochentage, Uhrzeiten, "in X Minuten" usw.) per Mustererkennung – keine Daten verlassen dein Gerät.</p>
+  </section>
+
+  <!-- CALENDAR TAB -->
+  <section id="tab-calendar" class="tab-panel">
+    <div class="calendar-header">
+      <button id="cal-prev">‹</button>
+      <h2 id="cal-title">Monat</h2>
+      <button id="cal-next">›</button>
+      <button id="cal-add" class="add-btn">+ Neuer Eintrag</button>
+    </div>
+    <div id="cal-grid" class="cal-grid"></div>
+
+    <div id="day-detail" class="day-detail" hidden>
+      <h3 id="day-detail-title">Datum</h3>
+      <ul id="day-detail-list" class="entry-list"></ul>
+    </div>
+
+    <h3 class="upcoming-title">Alle bevorstehenden Erinnerungen</h3>
+    <ul id="upcoming-list" class="entry-list"></ul>
+  </section>
+
+</div>
+
+<!-- Manuelles Eintragen / Bearbeiten -->
+<div id="entry-modal" class="modal-backdrop" hidden>
+  <div class="modal">
+    <h3 id="modal-title">Neuer Eintrag</h3>
+    <label>Titel<br><input type="text" id="m-title"></label>
+    <label>Datum (Termin)<br><input type="date" id="m-date"></label>
+    <label>Uhrzeit (Termin)<br><input type="time" id="m-time"></label>
+    <label class="checkbox-row"><input type="checkbox" id="m-custom-remind"> Eigene Erinnerungszeit festlegen</label>
+    <div id="m-remind-fields" hidden>
+      <label>Erinnerungsdatum<br><input type="date" id="m-remind-date"></label>
+      <label>Erinnerungsuhrzeit<br><input type="time" id="m-remind-time"></label>
+    </div>
+    <div class="modal-actions">
+      <button id="m-delete" class="danger-btn" hidden>Löschen</button>
+      <button id="m-cancel" class="ghost-btn">Abbrechen</button>
+      <button id="m-save" class="primary-btn">Speichern</button>
+    </div>
+  </div>
+</div>
+
+<script src="parser.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
