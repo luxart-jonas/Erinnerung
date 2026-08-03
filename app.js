@@ -14,6 +14,107 @@
   var MONTH_NAMES = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 
   // ---------------------------------------------------------------
+  // Supabase-Anbindung (nur fuer echte Push-Zustellung bei
+  // geschlossener App/Browser - siehe README "Wie Push wirklich
+  // funktioniert"). Reminder-Daten bleiben zusaetzlich immer lokal
+  // in localStorage; Supabase bekommt nur Titel + Zeitpunkte, damit
+  // eine serverseitige Funktion (jede Minute per Cron) faellige
+  // Erinnerungen erkennen und per Web Push zustellen kann - auch
+  // wenn dein Browser komplett geschlossen ist.
+  //
+  // SUPABASE_ANON_KEY ist ein "publishable" Key (kein Geheimnis,
+  // vergleichbar mit einem API-Key fuers Frontend); Zugriff wird
+  // durch Row-Level-Security-Policies in der Datenbank kontrolliert.
+  // ERINNERUNGEN_VAPID_PUBLIC_KEY ist per Definition oeffentlich
+  // (die Gegenstelle, der private Schluessel, bleibt serverseitig).
+  var SUPABASE_URL = 'https://ormpszktwwiahjooukjk.supabase.co';
+  var SUPABASE_ANON_KEY = 'sb_publishable_xRMdTBygm49mpiEXJsfWPg_3Gt5R_1y';
+  var ERINNERUNGEN_VAPID_PUBLIC_KEY = 'BKqJ1NC0AjMsCcjTT_mHbzXPHE8HYJ_wJ-Hi6jqXDAivSPPLUxYErQLI5NLmM8FnV6_p4nhfTaMMt1jxXtgeQrw';
+
+  function supaHeaders(extra) {
+    return Object.assign({
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: 'Bearer ' + SUPABASE_ANON_KEY,
+      'Content-Type': 'application/json'
+    }, extra || {});
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    var padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    var base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    var rawData = atob(base64);
+    var outputArray = new Uint8Array(rawData.length);
+    for (var i = 0; i < rawData.length; i++) outputArray[i] = rawData.charCodeAt(i);
+    return outputArray;
+  }
+
+  // Legt/aktualisiert den Erinnerungs-Datensatz in Supabase, damit die
+  // serverseitige Funktion ihn per Zeitabfrage findet. Rein optional/
+  // best effort: schlaegt es fehl (z.B. offline), bleibt die App lokal
+  // trotzdem voll funktionsfaehig - nur die "auch bei geschlossener App"-
+  // Zustellung entfaellt dann fuer diesen Eintrag.
+  function syncReminderCreate(r) {
+    fetch(SUPABASE_URL + '/rest/v1/erinnerungen_termine', {
+      method: 'POST',
+      headers: supaHeaders({ Prefer: 'return=representation' }),
+      body: JSON.stringify({ titel: r.title, termin_am: r.eventAt, faellig_um: r.remindAt })
+    }).then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (Array.isArray(data) && data[0] && data[0].id) {
+          updateReminderById(r.id, { remoteId: data[0].id }, { skipSync: true });
+        }
+      })
+      .catch(function (e) { console.warn('Supabase-Sync (Anlegen) fehlgeschlagen, bleibt lokal:', e); });
+  }
+
+  function syncReminderUpdate(r) {
+    if (!r.remoteId) { syncReminderCreate(r); return; }
+    fetch(SUPABASE_URL + '/rest/v1/erinnerungen_termine?id=eq.' + r.remoteId, {
+      method: 'PATCH',
+      headers: supaHeaders({ Prefer: 'return=minimal' }),
+      body: JSON.stringify({
+        titel: r.title, termin_am: r.eventAt, faellig_um: r.remindAt,
+        erledigt: !!r.notified, push_gesendet: !!r.notified
+      })
+    }).catch(function (e) { console.warn('Supabase-Sync (Update) fehlgeschlagen:', e); });
+  }
+
+  function syncReminderDelete(remoteId) {
+    if (!remoteId) return;
+    fetch(SUPABASE_URL + '/rest/v1/erinnerungen_termine?id=eq.' + remoteId, {
+      method: 'DELETE',
+      headers: supaHeaders({ Prefer: 'return=minimal' })
+    }).catch(function (e) { console.warn('Supabase-Sync (Löschen) fehlgeschlagen:', e); });
+  }
+
+  // Meldet dieses Geraet/diesen Browser fuer echte Web-Push-Zustellung an.
+  // Funktioniert nur ueber HTTPS oder localhost (Browser-Sicherheitsvorgabe).
+  function subscribeForPush() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    navigator.serviceWorker.ready.then(function (reg) {
+      return reg.pushManager.getSubscription().then(function (existing) {
+        if (existing) return existing;
+        return reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(ERINNERUNGEN_VAPID_PUBLIC_KEY)
+        });
+      });
+    }).then(function (sub) {
+      if (!sub) return;
+      var json = sub.toJSON();
+      return fetch(SUPABASE_URL + '/rest/v1/erinnerungen_push_subscriptions?on_conflict=endpoint', {
+        method: 'POST',
+        headers: supaHeaders({ Prefer: 'resolution=merge-duplicates,return=minimal' }),
+        body: JSON.stringify({ endpoint: json.endpoint, p256dh: json.keys.p256dh, auth: json.keys.auth })
+      });
+    }).then(function () {
+      systemNote('Push-Benachrichtigungen sind jetzt auch bei geschlossener App aktiv (dieses Gerät).');
+    }).catch(function (e) {
+      console.warn('Push-Abo fehlgeschlagen:', e);
+    });
+  }
+
+  // ---------------------------------------------------------------
   // Speicherung (localStorage, komplett lokal, kein Server)
   // ---------------------------------------------------------------
   function loadReminders() {
@@ -35,18 +136,20 @@
     list.push(r);
     saveReminders(list);
     scheduleBackgroundTrigger(r);
+    syncReminderCreate(r);
     renderCalendar();
     renderUpcoming();
     renderDayDetail();
     return r;
   }
 
-  function updateReminderById(id, patch) {
+  function updateReminderById(id, patch, opts) {
     var list = loadReminders();
     var idx = list.findIndex(function (x) { return x.id === id; });
     if (idx === -1) return null;
     list[idx] = Object.assign({}, list[idx], patch);
     saveReminders(list);
+    if (!opts || !opts.skipSync) syncReminderUpdate(list[idx]);
     renderCalendar();
     renderUpcoming();
     renderDayDetail();
@@ -54,8 +157,11 @@
   }
 
   function deleteReminderById(id) {
-    var list = loadReminders().filter(function (x) { return x.id !== id; });
+    var list = loadReminders();
+    var entry = list.find(function (x) { return x.id === id; });
+    list = list.filter(function (x) { return x.id !== id; });
     saveReminders(list);
+    if (entry && entry.remoteId) syncReminderDelete(entry.remoteId);
     renderCalendar();
     renderUpcoming();
     renderDayDetail();
@@ -308,13 +414,21 @@
   function requestNotificationPermissionIfNeeded() {
     if (!('Notification' in window)) return;
     if (Notification.permission === 'default') {
-      Notification.requestPermission().then(updateNotifStatusUI);
+      Notification.requestPermission().then(function (perm) {
+        updateNotifStatusUI();
+        if (perm === 'granted') subscribeForPush();
+      });
+    } else if (Notification.permission === 'granted') {
+      subscribeForPush();
     }
   }
 
   notifStatusBtn.addEventListener('click', function () {
     if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission().then(updateNotifStatusUI);
+      Notification.requestPermission().then(function (perm) {
+        updateNotifStatusUI();
+        if (perm === 'granted') subscribeForPush();
+      });
     } else {
       systemNote('Benachrichtigungsstatus: ' + (('Notification' in window) ? Notification.permission : 'nicht unterstützt'));
     }
@@ -362,6 +476,11 @@
         fireNotification(r);
         r.notified = true;
         changed = true;
+        // Sofort auch remote als "erledigt" markieren, damit die
+        // serverseitige Pruefung (Web Push, laeuft parallel jede Minute)
+        // moeglichst keine doppelte Benachrichtigung mehr verschickt,
+        // falls die App gerade offen war und schneller reagiert hat.
+        syncReminderUpdate(r);
       }
     });
     if (changed) {
@@ -674,6 +793,9 @@
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js').catch(function () {});
+      if ('Notification' in window && Notification.permission === 'granted') {
+        subscribeForPush();
+      }
     }
 
     updateNotifStatusUI();
