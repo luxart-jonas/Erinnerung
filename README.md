@@ -51,25 +51,56 @@ Firefox unterstützt die Web Speech API bislang nicht.
 > "Erinnere mich, dass ich nächsten Dienstag einen Termin beim Zahnarzt
 > um 10:00 habe."
 
-Die App erkennt Datum (nächster Dienstag) + Uhrzeit (10:00) als
-**Termin** und trägt ihn in den Kalender ein. Da noch unklar ist, *wann*
-du erinnert werden willst, fragt sie nach:
+Die App erkennt Datum (nächster Dienstag) + Uhrzeit (10:00) und fragt per
+zwei Buttons nach: **"Genau dann erinnern"** oder **"Lieber vorher
+erinnern"**. Bei "Lieber vorher" kommt die bekannte Rückfrage nach dem
+Vorlauf-Zeitpunkt (z. B. "am Montag" → dann nach der Uhrzeit), bei "Genau
+dann" geht es direkt zur Bestätigung. Das erspart die doppelte Rückfrage
+bei einfachen Erinnerungen wie "Erinnere mich heute um 10:00 daran, Kaffee
+zu trinken" – dort reicht ein Klick auf "Genau dann".
 
-> "Wann soll ich dich daran erinnern?"
+Antworten/Bestätigungen laufen über Buttons (Ja/Nein) statt Tippzwang;
+Tippen geht als Alternative weiterhin.
 
-Antwortest du z. B. mit "am Montag", fragt sie nach der Uhrzeit, zeigt
-danach eine Zusammenfassung zur Bestätigung ("Passt das so?") und bietet
-an, direkt eine weitere Erinnerung anzulegen.
-
-Kurzform funktioniert auch direkt ohne Rückfrage, z. B.:
+Kurzform ganz ohne Rückfrage, z. B.:
 
 > "Erinnere mich in 2 Minuten, den Kaffee zu holen."
+
+## Wiederkehrende Erinnerungen
+
+Mit dem Wort **"wiederkehrend"** im Satz merkt die App sich eine
+Erinnerung dauerhaft:
+
+> "Bitte erinnere mich wiederkehrend, dass mein Bruder Geburtstag hat am
+> 23.12."
+
+→ jährlich am 23.12., standardmäßig um 9:00 (falls keine Uhrzeit genannt
+wird). Ohne erkennbares Datum fragt die App nach:
+
+> "Bitte erinnere mich wiederkehrend, Vater anzurufen."
+> App: "wann soll das sein?"
+> Du: "jeden Samstag"
+
+→ wöchentlich jeden Samstag um 9:00. Ein explizites Kalenderdatum
+("am 23.12.") wird dabei als **jährlich** interpretiert (Geburtstage,
+Jahrestage), ein genannter Wochentag ("jeden Samstag") als **wöchentlich**.
+Wiederkehrende Einträge sind in den Listen mit 🔁 markiert, werden nach dem
+Auslösen automatisch auf den nächsten Termin weitergeschaltet und nie als
+endgültig erledigt gelöscht. Manuell im Kalender lässt sich das über die
+Checkbox "Wiederkehrend" im Eintragsformular ebenfalls einstellen.
 
 ## Kalender
 
 Im Tab "Kalender" siehst du eine Monatsansicht, kannst Tage anklicken und
 Einträge manuell hinzufügen, bearbeiten oder löschen – unabhängig vom
 Chat.
+
+Der rote Punkt zeigt offene Erinnerungen. Für vergangene Tage verschwindet
+er automatisch, sobald die Erinnerung erledigt ist – erledigte Einträge auf
+vergangenen Tagen werden dann auch direkt aus dem Speicher (lokal + Cloud)
+entfernt, es sammelt sich also nichts an. Wiederkehrende Erinnerungen sind
+davon ausgenommen: die werden nie gelöscht, sondern beim Auslösen auf den
+nächsten Termin weitergeschaltet.
 
 ## Echte Push-Benachrichtigungen (auch bei geschlossener App)
 

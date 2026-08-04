@@ -68,6 +68,15 @@
       <label>Erinnerungsdatum<br><input type="date" id="m-remind-date"></label>
       <label>Erinnerungsuhrzeit<br><input type="time" id="m-remind-time"></label>
     </div>
+    <label class="checkbox-row"><input type="checkbox" id="m-recurring"> Wiederkehrend (z.B. Geburtstag)</label>
+    <div id="m-recurring-fields" hidden>
+      <label>Wiederholt sich<br>
+        <select id="m-recurring-type">
+          <option value="yearly">jährlich (am Datum oben)</option>
+          <option value="weekly">wöchentlich (am Wochentag oben)</option>
+        </select>
+      </label>
+    </div>
     <div class="modal-actions">
       <button id="m-delete" class="danger-btn" hidden>Löschen</button>
       <button id="m-cancel" class="ghost-btn">Abbrechen</button>

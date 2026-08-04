@@ -53,11 +53,22 @@
   // best effort: schlaegt es fehl (z.B. offline), bleibt die App lokal
   // trotzdem voll funktionsfaehig - nur die "auch bei geschlossener App"-
   // Zustellung entfaellt dann fuer diesen Eintrag.
+  function recurrenceToFields(recurrence) {
+    if (!recurrence) return { recurrence_type: null, recurrence_month: null, recurrence_day: null, recurrence_weekday: null };
+    if (recurrence.type === 'yearly') {
+      return { recurrence_type: 'yearly', recurrence_month: recurrence.month, recurrence_day: recurrence.day, recurrence_weekday: null };
+    }
+    return { recurrence_type: 'weekly', recurrence_month: null, recurrence_day: null, recurrence_weekday: recurrence.weekday };
+  }
+
   function syncReminderCreate(r) {
     fetch(SUPABASE_URL + '/rest/v1/erinnerungen_termine', {
       method: 'POST',
       headers: supaHeaders({ Prefer: 'return=representation' }),
-      body: JSON.stringify({ titel: r.title, termin_am: r.eventAt, faellig_um: r.remindAt })
+      body: JSON.stringify(Object.assign(
+        { titel: r.title, termin_am: r.eventAt, faellig_um: r.remindAt },
+        recurrenceToFields(r.recurrence)
+      ))
     }).then(function (res) { return res.json(); })
       .then(function (data) {
         if (Array.isArray(data) && data[0] && data[0].id) {
@@ -72,10 +83,13 @@
     fetch(SUPABASE_URL + '/rest/v1/erinnerungen_termine?id=eq.' + r.remoteId, {
       method: 'PATCH',
       headers: supaHeaders({ Prefer: 'return=minimal' }),
-      body: JSON.stringify({
-        titel: r.title, termin_am: r.eventAt, faellig_um: r.remindAt,
-        erledigt: !!r.notified, push_gesendet: !!r.notified
-      })
+      body: JSON.stringify(Object.assign(
+        {
+          titel: r.title, termin_am: r.eventAt, faellig_um: r.remindAt,
+          erledigt: !!r.notified, push_gesendet: !!r.notified
+        },
+        recurrenceToFields(r.recurrence)
+      ))
     }).catch(function (e) { console.warn('Supabase-Sync (Update) fehlgeschlagen:', e); });
   }
 
@@ -188,6 +202,53 @@
   function fmtFull(d) {
     return fmtWeekdayDate(d) + ' um ' + fmtTime(d) + ' Uhr';
   }
+
+  // ---------------------------------------------------------------
+  // Wiederkehrende Erinnerungen (jaehrlich per Datum wie Geburtstage,
+  // woechentlich per Wochentag) - weiterhin rein regelbasiert, keine KI.
+  // ---------------------------------------------------------------
+  var RECURRING_RE = /\bwiederkehrend(e|en)?\b/i;
+  var DEFAULT_RECURRING_HOUR = 9;
+
+  function recurrenceFromParsed(parsed) {
+    if (parsed.debug && parsed.debug.explicitDate) {
+      var dt = parsed.debug.explicitDate.date;
+      return { type: 'yearly', month: dt.getMonth(), day: dt.getDate() };
+    }
+    if (parsed.debug && parsed.debug.weekday) {
+      return { type: 'weekly', weekday: parsed.debug.weekday.dow };
+    }
+    return null;
+  }
+
+  function recurrenceLabel(recurrence) {
+    if (recurrence.type === 'yearly') {
+      return 'jedes Jahr am ' + pad2(recurrence.day) + '.' + pad2(recurrence.month + 1) + '.';
+    }
+    return 'jeden ' + WEEKDAY_NAMES[recurrence.weekday];
+  }
+
+  function firstOccurrence(recurrence, hour, minute, now) {
+    var d;
+    if (recurrence.type === 'yearly') {
+      d = new Date(now.getFullYear(), recurrence.month, recurrence.day, hour, minute, 0, 0);
+      if (d.getTime() <= now.getTime()) d.setFullYear(d.getFullYear() + 1);
+    } else {
+      d = ReminderParser.nextWeekdayDate(now, recurrence.weekday, false);
+      d.setHours(hour, minute, 0, 0);
+    }
+    return d;
+  }
+
+  function advanceOccurrence(prevDate, recurrence) {
+    var d = new Date(prevDate.getTime());
+    if (recurrence.type === 'yearly') {
+      d.setFullYear(d.getFullYear() + 1);
+    } else {
+      d.setDate(d.getDate() + 7);
+    }
+    return d;
+  }
   function toLocalInputDate(d) {
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
   }
@@ -255,7 +316,7 @@
   function resetPending() { pending = null; }
 
   function greet() {
-    botSay('Hallo! Sag mir einfach, woran ich dich erinnern soll – z.B. "Erinnere mich, dass ich nächsten Dienstag um 10:00 einen Termin beim Zahnarzt habe" oder "Erinnere mich in 2 Minuten".');
+    botSay('Hallo! Sag mir einfach, woran ich dich erinnern soll – z.B. "Erinnere mich, dass ich nächsten Dienstag um 10:00 einen Termin beim Zahnarzt habe" oder "Erinnere mich in 2 Minuten". Für Wiederkehrendes (Geburtstage, wöchentliche Aufgaben) sag einfach "erinnere mich wiederkehrend an ...".');
   }
 
   function handleUserText(rawText) {
@@ -272,6 +333,9 @@
     switch (pending.state) {
       case 'awaiting_event_time':
         handleAwaitingEventTime(text);
+        break;
+      case 'awaiting_recurrence':
+        handleAwaitingRecurrence(text);
         break;
       case 'choose_remind_mode':
         handleChooseRemindMode(text);
@@ -295,6 +359,12 @@
 
   function startNewReminderFlow(text) {
     var now = new Date();
+
+    if (RECURRING_RE.test(text)) {
+      startRecurringFlow(text, now);
+      return;
+    }
+
     var parsed = ReminderParser.parseInput(text, now);
     var title = parsed.title || 'Erinnerung';
 
@@ -369,6 +439,47 @@
     ]);
   }
 
+  function startRecurringFlow(text, now) {
+    var cleaned = text.replace(RECURRING_RE, ' ');
+    var parsed = ReminderParser.parseInput(cleaned, now);
+    var title = parsed.title || 'Erinnerung';
+    var recurrence = recurrenceFromParsed(parsed);
+    var explicitTime = (parsed.debug && parsed.debug.time)
+      ? { hour: parsed.debug.time.hour, minute: parsed.debug.time.minute }
+      : null;
+
+    if (!recurrence) {
+      pending = { state: 'awaiting_recurrence', title: title, presetTime: explicitTime };
+      botSay('Wiederkehrende Erinnerung "' + title + '" – wann soll das sein? (z.B. "jeden Samstag" oder "am 23.12.")');
+      return;
+    }
+
+    var timeInfo = explicitTime || { hour: DEFAULT_RECURRING_HOUR, minute: 0 };
+    var when = firstOccurrence(recurrence, timeInfo.hour, timeInfo.minute, now);
+    pending = { state: 'confirm', title: title, eventAt: when, remindAt: when, recurrence: recurrence };
+    askConfirmation();
+  }
+
+  function handleAwaitingRecurrence(text) {
+    var now = new Date();
+    var parsed = ReminderParser.parseInput(text, now);
+    var recurrence = recurrenceFromParsed(parsed);
+    if (!recurrence) {
+      botSay('Das habe ich nicht als Wochentag oder Datum erkannt. Bitte z.B. "jeden Samstag" oder "am 23.12." angeben.');
+      return;
+    }
+    var explicitTime = (parsed.debug && parsed.debug.time)
+      ? { hour: parsed.debug.time.hour, minute: parsed.debug.time.minute }
+      : null;
+    var timeInfo = pending.presetTime || explicitTime || { hour: DEFAULT_RECURRING_HOUR, minute: 0 };
+    var when = firstOccurrence(recurrence, timeInfo.hour, timeInfo.minute, now);
+    pending.eventAt = when;
+    pending.remindAt = when;
+    pending.recurrence = recurrence;
+    pending.state = 'confirm';
+    askConfirmation();
+  }
+
   function handleAwaitingRemindDate(text) {
     var now = new Date();
     var parsed = ReminderParser.parseInput(text, now);
@@ -410,10 +521,13 @@
 
   function askConfirmation() {
     var lines = [];
-    var sameTime = pending.eventAt && pending.eventAt.getTime() === pending.remindAt.getTime();
+    var sameTime = pending.eventAt && pending.remindAt && pending.eventAt.getTime() === pending.remindAt.getTime();
+    var prefix = pending.recurrence ? '🔁 Wiederkehrend, ' + recurrenceLabel(pending.recurrence) + ' – ' : '';
     if (pending.eventAt && !sameTime) {
-      lines.push('Termin: "' + pending.title + '" am ' + fmtFull(pending.eventAt));
+      lines.push(prefix + 'Termin: "' + pending.title + '" am ' + fmtFull(pending.eventAt));
       lines.push('Erinnerung: ' + fmtFull(pending.remindAt));
+    } else if (pending.recurrence) {
+      lines.push(prefix + '"' + pending.title + '", erstmals am ' + fmtFull(pending.remindAt));
     } else {
       lines.push('Erinnerung: "' + pending.title + '" am ' + fmtFull(pending.remindAt));
     }
@@ -430,7 +544,8 @@
         eventAt: pending.eventAt ? pending.eventAt.toISOString() : null,
         remindAt: pending.remindAt.toISOString(),
         notified: false,
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
+        recurrence: pending.recurrence || null
       };
       addReminder(r);
       requestNotificationPermissionIfNeeded();
@@ -540,6 +655,34 @@
     } catch (e) { /* ignore, Fallback ist der periodische Check */ }
   }
 
+  // Entfernt erledigte Erinnerungen, deren Tag bereits vorbei ist, komplett
+  // aus dem Speicher (lokal + Supabase) - "keine Speicherung der erledigten
+  // Punkte". Wiederkehrende Erinnerungen sind ausgenommen: die werden beim
+  // Ausloesen direkt auf den naechsten Termin weitergeschaltet statt geloescht.
+  function purgePastCompleted() {
+    var list = loadReminders();
+    var startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    var removedRemoteIds = [];
+    var kept = list.filter(function (r) {
+      if (r.recurrence) return true;
+      if (!r.notified) return true;
+      var day = entryDisplayDate(r);
+      var dayOnly = new Date(day.getFullYear(), day.getMonth(), day.getDate());
+      if (dayOnly.getTime() < startOfToday.getTime()) {
+        if (r.remoteId) removedRemoteIds.push(r.remoteId);
+        return false;
+      }
+      return true;
+    });
+    if (kept.length !== list.length) {
+      saveReminders(kept);
+      removedRemoteIds.forEach(syncReminderDelete);
+      return true;
+    }
+    return false;
+  }
+
   function checkDueReminders() {
     var list = loadReminders();
     var now = Date.now();
@@ -547,17 +690,27 @@
     list.forEach(function (r) {
       if (!r.notified && new Date(r.remindAt).getTime() <= now) {
         fireNotification(r);
-        r.notified = true;
         changed = true;
-        // Sofort auch remote als "erledigt" markieren, damit die
-        // serverseitige Pruefung (Web Push, laeuft parallel jede Minute)
-        // moeglichst keine doppelte Benachrichtigung mehr verschickt,
-        // falls die App gerade offen war und schneller reagiert hat.
+        if (r.recurrence) {
+          // Wiederkehrend: sofort auf den naechsten Termin weiterschalten,
+          // statt als endgueltig erledigt zu markieren.
+          var next = advanceOccurrence(new Date(r.remindAt), r.recurrence);
+          r.remindAt = next.toISOString();
+          r.eventAt = next.toISOString();
+          r.notified = false;
+        } else {
+          r.notified = true;
+        }
+        // Sofort auch remote aktualisieren, damit die serverseitige
+        // Pruefung (Web Push, laeuft parallel jede Minute) moeglichst
+        // keine doppelte Benachrichtigung mehr verschickt, falls die App
+        // gerade offen war und schneller reagiert hat.
         syncReminderUpdate(r);
       }
     });
-    if (changed) {
-      saveReminders(list);
+    if (changed) saveReminders(list);
+    var purged = purgePastCompleted();
+    if (changed || purged) {
       renderCalendar();
       renderUpcoming();
       renderDayDetail();
@@ -609,6 +762,7 @@
     var startOffset = (firstOfMonth.getDay() + 6) % 7; // Montag = 0
     var gridStart = new Date(calYear, calMonth, 1 - startOffset);
     var today = new Date();
+    var startOfTodayMs = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
 
     for (var i = 0; i < 42; i++) {
       var d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
@@ -619,7 +773,13 @@
       if (dateKey(d) === selectedDateKey) el.className += ' selected';
       el.textContent = d.getDate();
       el.dataset.key = dateKey(d);
-      if (map[dateKey(d)] && map[dateKey(d)].length) {
+      // Punkt nur zeigen, wenn an diesem Tag noch etwas offen ist. Fuer
+      // vergangene Tage zaehlen erledigte Eintraege nicht mehr mit (die
+      // werden ohnehin per purgePastCompleted() aufgeraeumt).
+      var dayEntries = map[dateKey(d)] || [];
+      var isPastDay = d.getTime() < startOfTodayMs;
+      var hasDot = dayEntries.some(function (r) { return !(isPastDay && r.notified); });
+      if (hasDot) {
         var dot = document.createElement('div');
         dot.className = 'dot';
         el.appendChild(dot);
@@ -638,8 +798,11 @@
     var d = entryDisplayDate(r);
     var isPast = d.getTime() < Date.now();
     var left = document.createElement('div');
-    left.innerHTML = '<div>' + escapeHtml(r.title) + '</div><div class="meta">' +
+    var titlePrefix = r.recurrence ? '🔁 ' : '';
+    var metaSuffix = r.recurrence ? ' · ' + recurrenceLabel(r.recurrence) : '';
+    left.innerHTML = '<div>' + titlePrefix + escapeHtml(r.title) + '</div><div class="meta">' +
       (r.eventAt ? 'Termin: ' + fmtFull(new Date(r.eventAt)) + ' · Erinnerung: ' + fmtFull(new Date(r.remindAt)) : 'Erinnerung: ' + fmtFull(new Date(r.remindAt))) +
+      metaSuffix +
       '</div>';
     var badge = document.createElement('span');
     badge.className = 'badge' + (r.notified ? ' past' : '');
@@ -711,6 +874,9 @@
   var mRemindFields = document.getElementById('m-remind-fields');
   var mRemindDate = document.getElementById('m-remind-date');
   var mRemindTime = document.getElementById('m-remind-time');
+  var mRecurring = document.getElementById('m-recurring');
+  var mRecurringFields = document.getElementById('m-recurring-fields');
+  var mRecurringType = document.getElementById('m-recurring-type');
   var mSave = document.getElementById('m-save');
   var mCancel = document.getElementById('m-cancel');
   var mDelete = document.getElementById('m-delete');
@@ -728,6 +894,9 @@
     mRemindFields.hidden = true;
     mRemindDate.value = toLocalInputDate(d);
     mRemindTime.value = '09:00';
+    mRecurring.checked = false;
+    mRecurringFields.hidden = true;
+    mRecurringType.value = 'yearly';
     mDelete.hidden = true;
     modal.hidden = false;
   }
@@ -745,6 +914,9 @@
     var rem = new Date(r.remindAt);
     mRemindDate.value = toLocalInputDate(rem);
     mRemindTime.value = toLocalInputTime(rem);
+    mRecurring.checked = !!r.recurrence;
+    mRecurringFields.hidden = !r.recurrence;
+    mRecurringType.value = (r.recurrence && r.recurrence.type) || 'yearly';
     mDelete.hidden = false;
     modal.hidden = false;
   }
@@ -753,6 +925,9 @@
 
   mCustomRemind.addEventListener('change', function () {
     mRemindFields.hidden = !mCustomRemind.checked;
+  });
+  mRecurring.addEventListener('change', function () {
+    mRecurringFields.hidden = !mRecurring.checked;
   });
   mCancel.addEventListener('click', closeModal);
   document.getElementById('cal-add').addEventListener('click', function () {
@@ -768,12 +943,22 @@
     if (mCustomRemind.checked) {
       remindAt = new Date(mRemindDate.value + 'T' + (mRemindTime.value || '00:00') + ':00');
     }
+    var recurrence = null;
+    if (mRecurring.checked) {
+      recurrence = mRecurringType.value === 'weekly'
+        ? { type: 'weekly', weekday: (eventAt.getDay() + 6) % 7 }
+        : { type: 'yearly', month: eventAt.getMonth(), day: eventAt.getDate() };
+    }
+    // Wiederkehrende Eintraege werden nie als "erledigt" markiert - sie
+    // schalten beim Ausloesen automatisch auf den naechsten Termin weiter.
+    var notified = recurrence ? false : (remindAt.getTime() < Date.now());
     if (editingId) {
       updateReminderById(editingId, {
         title: title,
         eventAt: eventAt.toISOString(),
         remindAt: remindAt.toISOString(),
-        notified: remindAt.getTime() < Date.now() ? true : false
+        notified: notified,
+        recurrence: recurrence
       });
     } else {
       addReminder({
@@ -781,8 +966,9 @@
         title: title,
         eventAt: eventAt.toISOString(),
         remindAt: remindAt.toISOString(),
-        notified: remindAt.getTime() < Date.now(),
-        createdAt: new Date().toISOString()
+        notified: notified,
+        createdAt: new Date().toISOString(),
+        recurrence: recurrence
       });
     }
     closeModal();

@@ -214,12 +214,16 @@
 
   // ---- Titel-Extraktion ------------------------------------------------
   var FILLER_PATTERNS = [
-    /^\s*erinnere\s+mich\s*(daran)?\s*,?\s*/i,
+    /^\s*(bitte\s+)?erinnere\s+mich\s*(daran)?\s*,?\s*/i,
     // "das" ist ein haeufiger Diktier-/Tippfehler fuer "dass"
     /^\s*das{1,2}\s+ich\s+/i,
     /^\s*das{1,2}\s+/i,
     /\bich\s+habe\b/i,
+    // Dangling "am"/"habe"/"hat" am Ende, wenn davor ein erkanntes Datum
+    // oder eine Uhrzeit entfernt wurde (z.B. "... Geburtstag hat am [23.12.]")
+    /\s+am\s*$/i,
     /\bhabe\b\s*\.?\s*$/i,
+    /\bhat\b\s*\.?\s*$/i,
     /^\s*an\s+/i,
     /^\s*,\s*/,
     /^\s*(einen|eine|ein)\s+/i
