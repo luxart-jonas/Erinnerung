@@ -107,9 +107,9 @@
         headers: supaHeaders({ Prefer: 'resolution=merge-duplicates,return=minimal' }),
         body: JSON.stringify({ endpoint: json.endpoint, p256dh: json.keys.p256dh, auth: json.keys.auth })
       });
-    }).then(function () {
-      systemNote('Push-Benachrichtigungen sind jetzt auch bei geschlossener App aktiv (dieses Gerät).');
     }).catch(function (e) {
+      // Bewusst ohne Chat-Meldung - die Anmeldung laeuft im Hintergrund,
+      // die Funktion selbst bleibt unveraendert aktiv.
       console.warn('Push-Abo fehlgeschlagen:', e);
     });
   }
@@ -214,6 +214,37 @@
   function systemNote(text) { addMsg(text, 'system'); }
 
   // ---------------------------------------------------------------
+  // Quick-Reply-Buttons (statt "ja"/"nein" tippen zu muessen)
+  // ---------------------------------------------------------------
+  var activeQuickReplies = null;
+
+  function clearQuickReplies() {
+    if (activeQuickReplies && activeQuickReplies.parentNode) {
+      activeQuickReplies.parentNode.removeChild(activeQuickReplies);
+    }
+    activeQuickReplies = null;
+  }
+
+  function showQuickReplies(options) {
+    clearQuickReplies();
+    var container = document.createElement('div');
+    container.className = 'quick-replies';
+    options.forEach(function (opt) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quick-reply-btn';
+      btn.textContent = opt.label;
+      btn.addEventListener('click', function () {
+        handleUserText(opt.value);
+      });
+      container.appendChild(btn);
+    });
+    chatLog.appendChild(container);
+    activeQuickReplies = container;
+    chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  // ---------------------------------------------------------------
   // Chat-Zustandsautomat (deterministisch, Textbausteine, KEINE KI)
   // ---------------------------------------------------------------
   var YES_RE = /\b(ja|jep|jup|jo|jup|passt|korrekt|genau|richtig|stimmt|ok|okay|alles klar)\b/i;
@@ -230,6 +261,7 @@
   function handleUserText(rawText) {
     var text = rawText.trim();
     if (!text) return;
+    clearQuickReplies();
     userSay(text);
 
     if (!pending) {
@@ -240,6 +272,9 @@
     switch (pending.state) {
       case 'awaiting_event_time':
         handleAwaitingEventTime(text);
+        break;
+      case 'choose_remind_mode':
+        handleChooseRemindMode(text);
         break;
       case 'awaiting_remind_date':
         handleAwaitingRemindDate(text);
@@ -271,9 +306,13 @@
     }
 
     if (parsed.hasDate && parsed.hasTime) {
-      // Termin ist vollstaendig bekannt -> jetzt fehlt der Erinnerungszeitpunkt
-      pending = { state: 'awaiting_remind_date', title: title, eventAt: parsed.date, remindAt: null };
-      botSay('Alles klar, ich trage "' + title + '" am ' + fmtFull(parsed.date) + ' in den Kalender ein. Wann soll ich dich daran erinnern? (z.B. "am Montag" oder "in 2 Stunden")');
+      // Termin ist vollstaendig bekannt (Datum + Uhrzeit) - statt direkt
+      // "wann soll ich dich erinnern" zu fragen (das ist bei z.B. "heute
+      // um 10:00" doppelt gemoppelt, weil ja schon eine Uhrzeit da ist),
+      // erst kurz per Klick klaeren, ob genau dann oder vorher erinnert
+      // werden soll.
+      pending = { state: 'x', title: title, eventAt: parsed.date, remindAt: null };
+      askChooseRemindMode();
       return;
     }
 
@@ -296,8 +335,38 @@
     }
     var eventAt = ReminderParser.combineDateAndTime(pending.eventDateOnly, time);
     pending.eventAt = eventAt;
-    pending.state = 'awaiting_remind_date';
-    botSay('Danke, der Termin "' + pending.title + '" ist also am ' + fmtFull(eventAt) + '. Wann soll ich dich daran erinnern?');
+    askChooseRemindMode();
+  }
+
+  // Klaert per Klick, ob exakt zum Termin oder vorher erinnert werden soll
+  // - vermeidet die unnoetige Rueckfrage, wenn ohnehin schon eine volle
+  // Uhrzeit genannt wurde (z.B. "heute um 10:00 Kaffee trinken").
+  function askChooseRemindMode() {
+    pending.state = 'choose_remind_mode';
+    botSay('"' + pending.title + '" am ' + fmtFull(pending.eventAt) + '. Soll ich dich genau dann erinnern, oder lieber vorher?');
+    showQuickReplies([
+      { label: 'Genau dann erinnern', value: 'Genau dann erinnern' },
+      { label: 'Lieber vorher erinnern', value: 'Lieber vorher erinnern' }
+    ]);
+  }
+
+  function handleChooseRemindMode(text) {
+    if (/genau/i.test(text)) {
+      pending.remindAt = pending.eventAt;
+      pending.state = 'confirm';
+      askConfirmation();
+      return;
+    }
+    if (/vorher|früher/i.test(text)) {
+      pending.state = 'awaiting_remind_date';
+      botSay('Wann soll ich dich daran erinnern? (z.B. "am Montag" oder "in 2 Stunden")');
+      return;
+    }
+    botSay('Magst du "genau dann" oder "lieber vorher" erinnert werden?');
+    showQuickReplies([
+      { label: 'Genau dann erinnern', value: 'Genau dann erinnern' },
+      { label: 'Lieber vorher erinnern', value: 'Lieber vorher erinnern' }
+    ]);
   }
 
   function handleAwaitingRemindDate(text) {
@@ -341,14 +410,16 @@
 
   function askConfirmation() {
     var lines = [];
-    if (pending.eventAt) {
+    var sameTime = pending.eventAt && pending.eventAt.getTime() === pending.remindAt.getTime();
+    if (pending.eventAt && !sameTime) {
       lines.push('Termin: "' + pending.title + '" am ' + fmtFull(pending.eventAt));
       lines.push('Erinnerung: ' + fmtFull(pending.remindAt));
     } else {
       lines.push('Erinnerung: "' + pending.title + '" am ' + fmtFull(pending.remindAt));
     }
-    lines.push('Passt das so? (ja/nein)');
+    lines.push('Passt das so?');
     botSay(lines.join('\n'));
+    showQuickReplies([{ label: 'Ja', value: 'Ja' }, { label: 'Nein', value: 'Nein' }]);
   }
 
   function handleConfirm(text) {
@@ -363,7 +434,8 @@
       };
       addReminder(r);
       requestNotificationPermissionIfNeeded();
-      botSay('Gespeichert ✅. Möchtest du noch eine weitere Erinnerung anlegen? (ja/nein)');
+      botSay('Gespeichert ✅. Möchtest du noch eine weitere Erinnerung anlegen?');
+      showQuickReplies([{ label: 'Ja', value: 'Ja' }, { label: 'Nein', value: 'Nein' }]);
       pending = { state: 'ask_another' };
       return;
     }
@@ -372,7 +444,8 @@
       resetPending();
       return;
     }
-    botSay('Bitte antworte mit "ja" oder "nein" – passt das so?');
+    botSay('Bitte "Ja" oder "Nein" wählen – passt das so?');
+    showQuickReplies([{ label: 'Ja', value: 'Ja' }, { label: 'Nein', value: 'Nein' }]);
   }
 
   function handleAskAnother(text) {
